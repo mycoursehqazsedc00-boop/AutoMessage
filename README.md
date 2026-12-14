@@ -18,8 +18,11 @@ A fork of **AutoMessager V1.0** by The BOFH (Stewarta of Nordrassil). All origin
 
 | Component | Role | Notes |
 |---|---|---|
-| Client DLL Mods | **Not used** | AutoMessage calls no client-mod DLL functions directly (strict Lua 5.0). |
-| [WoWTranslate](https://github.com/mycoursehqazsedc00-boop/WoWTranslate) 2.2+ | **Optional** | Used only when a slot's translation switch is ON (`WoWTranslate_PrepareOutgoing`, `WoWTranslate_SendRaw`, `WoWTranslate_CacheSave`). Without it, AutoMessage works as a plain auto-messager. |
+| **ClassicAPI** (`v1.25.2`) | **Optional** | Enhances AFK/DND auto-pause (`IsChatAFK`/`IsChatDND`), logout & loading-screen send deferral (`IsLoggingOut`/`IsPlayerInWorld`), Battleground channel check & `{instance}` variable (`GetInstanceInfo`), `Whisper to:` Tab auto-complete (`C_AutoComplete`), clipboard copy (`CopyToClipboard`), taskbar flash (`FlashClientIcon`), C++ hyperlink stripping (`C_StringUtil.StripHyperlinks`), and real KB memory reporting (`GetAddOnMemoryUsage`). |
+| **Nampower** (`v5.0.2`) | **Optional** | Enables raw UTF-8 debug trace export to `CustomData/AutoMessage_log.txt` (`/autolog export` via `WriteCustomFile`). |
+| **UnitXP SP3** (`v94`) | **Optional** | Fallback taskbar flash (`UnitXP("notify", "taskbarIcon")`) when ClassicAPI is absent. |
+| **CNLocale** | **Optional** | Fallback UTF-8 clipboard copy (`UnitXP("CNLocale", "copy", text)`) when ClassicAPI is absent. |
+| [WoWTranslate](https://github.com/mycoursehqazsedc00-boop/WoWTranslate) 2.2+ (Hub v3) | **Optional** | Used only when a slot's translation switch is ON (`WoWTranslate_PrepareOutgoing`, `WoWTranslate_SendRaw`, `WoWTranslate_CacheSave`, plus `WoWTranslate_API.IsAvailable`, `GetRateLimitInfo`, and `GetPendingCount` for live DLL/backoff status). Without it, AutoMessage works as a plain auto-messager. |
 | **pfUI** | **Optional** | Automatically applies flat 1px dark skinning to the button and configuration window when installed (`/autoskin on\|off`). |
 
 ---
@@ -30,13 +33,13 @@ A fork of **AutoMessager V1.0** by The BOFH (Stewarta of Nordrassil). All origin
 |---|---|
 | 🌐 **Persistent LRU Translation Cache** | Translations from WoWTranslate are saved across `/reload` and relogs in `AutoMessageDB` (up to 60 LRU entries), deduplicated when multiple slots send the same text simultaneously, and skipped for messages without translatable words (e.g. pure item links/numbers). |
 | 🇨🇳 **Quick Channel Presets + CN World** | One-click channel buttons in `/auto` for `World`, `CN World` (Chinese World chat `世界`, also via `/autochan cnworld`), `Trade`, `Guild`, `Party`, `Raid`, and `Say`, with automatic channel joining. |
-| ⏸️ **Auto-Pause (Combat / Instance / AFK)** | Optionally pause sending while in combat, inside an instance, or AFK, and automatically resume afterward. |
-| 🎛️ **4 Independent Slots + Per-Slot Controls** | Each slot has its own messages, channel, interval, whisper target, limit, translation switch, and sequential/random rotation, plus `Start/Stop All`, `Start/Stop Slot`, and `Send Once` buttons. |
+| ⏸️ **Auto-Pause (Combat / Instance / AFK & DND)** | Optionally pause sending while in combat, inside an instance, or AFK/DND, plus automatic deferral during logout countdowns and loading screens. |
+| 🎛️ **4 Independent Slots + Per-Slot Controls** | Each slot has its own messages, channel, interval, whisper target (with `Tab` name auto-complete), limit, translation switch, and sequential/random rotation, plus `Start/Stop All`, `Start/Stop Slot`, and `Send Once` buttons. |
 | 🔗 **Shift-Click Item Links & Live Byte Counter** | Shift-click items from bags, chat, or AtlasLoot while the message box is focused to insert clickable item links; live `bytes / 255` counter warns before exceeding chat limits. |
-| 👁️ **Live Translation Preview & Cache Management** | Preview the cached translation directly inside `/auto` and inspect or clear the cache with `/autocache [status\|clear]`. |
+| 👁️ **Live Translation Preview, Copy & Cache Management** | Preview the cached translation directly inside `/auto`, copy it to clipboard with one click, and inspect or clear the cache with `/autocache [status\|clear]`. |
 | 🔘 **Movable Status Button** | Compact `AutoMsg` button showing `OFF`, countdown (`18s`), `ON(2)`, or `PAUSE`; Left-click toggles all slots, Right-click toggles `/auto`, Ctrl-click toggles translation. |
 | ⚡ **Low Memory & Zero Idle CPU** | Lazy-created configuration window (0 UI overhead until `/auto` is opened), hoisted reusable buffers, and idle-detached `OnUpdate` frames. |
-| 🧩 **Variables & Tracing** | Supports `{zone}`, `{subzone}`, `{name}`, `{level}`, `{class}` expansion at send time, plus `/autodebug` and `/autolog`. |
+| 🧩 **Variables & Tracing** | Supports `{zone}`, `{subzone}`, `{instance}`, `{name}`, `{level}`, `{class}` expansion at send time, plus `/autodebug` and `/autolog [n\|copy\|export]`. |
 
 ---
 
@@ -63,7 +66,7 @@ A fork of **AutoMessager V1.0** by The BOFH (Stewarta of Nordrassil). All origin
 | `/autobutton [show\|hide\|reset]` | Show, hide, or reset the floating button |
 | `/autoskin [on\|off]` | Toggle optional pfUI skin (requires `/reload`) |
 | `/autostatus` | Show slot settings, auto-pause rules, and cache stats |
-| `/autodebug`, `/autolog [n]` | Toggle debug trace and view the last `n` trace lines |
+| `/autodebug`, `/autolog [n\|copy\|export]` | Toggle debug trace; view the last `n` lines, copy to clipboard, or export to `CustomData/AutoMessage_log.txt` |
 
 ---
 

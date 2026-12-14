@@ -6,6 +6,7 @@
 ## SavedVariables: AutoMessageDB, ticktime, channame, am, charname
 ## OptionalDeps: WoWTranslate, pfUI
 
+AutoMessage_Compat.lua
 AutoMessage_Core.lua
 AutoMessage_Commands.lua
 AutoMessage_UI.lua

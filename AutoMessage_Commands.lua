@@ -55,8 +55,8 @@ local function Help()
     AM.Print("/autobutton [show|hide|reset] - the on/off button")
     AM.Print("/autoskin [on|off] - toggle optional pfUI skin (reload to apply)")
     AM.Print("/autostatus - show settings, pause rules and cache stats")
-    AM.Print("/autodebug, /autolog [n] - trace what the addon does")
-    AM.Print("Variables in messages: {zone} {subzone} {name} {level} {class}")
+    AM.Print("/autodebug, /autolog [n|copy|export] - trace, copy to clipboard, or export log")
+    AM.Print("Variables in messages: {zone} {subzone} {instance} {name} {level} {class}")
 end
 
 Register("AUTOMESSAGEHELP", { "/autohelp" }, "AutoMessage commands", function(msg) Help() end)
@@ -284,9 +284,15 @@ Register("AUTOMESSAGESTATUS", { "/autostatus" }, "Show settings", function(msg)
     AM.Print("Auto-pause: combat=" .. (db.pauseCombat and "ON" or "OFF") ..
              " | instance=" .. (db.pauseInstance and "ON" or "OFF") ..
              " | afk=" .. (db.pauseAFK and "ON" or "OFF"))
-    AM.Print("WoWTranslate: " .. (AM.HasWoWTranslate() and "found" or "not found") ..
+    local _, wtDetail = AM.GetWoWTranslateStatus()
+    AM.Print("WoWTranslate: " .. wtDetail ..
              " | Cache: " .. table.getn(AM.trOrder) .. "/" .. AM.CACHE_MAX ..
              " (hits " .. AM.trHits .. ", calls " .. AM.trMisses .. ")")
+    if AM.Compat then
+        local mem = AM.Compat.GetMemoryKB()
+        local memStr = mem and string.format(" | Memory: %.1f KB", mem) or ""
+        AM.Print("Client mods: " .. AM.Compat.Summary() .. memStr)
+    end
 end)
 
 Register("AUTOMESSAGEDEBUG", { "/autodebug" }, "Toggle tracing", function(msg)
@@ -294,14 +300,34 @@ Register("AUTOMESSAGEDEBUG", { "/autodebug" }, "Toggle tracing", function(msg)
     AM.Print("Tracing " .. (AutoMessageDB.debug and "ON (see /autolog)." or "OFF."))
 end)
 
-Register("AUTOMESSAGELOG", { "/autolog" }, "Show the trace", function(msg)
-    local n = math.floor(tonumber(msg) or 20)
-    if n < 1 then n = 20 end
+Register("AUTOMESSAGELOG", { "/autolog" }, "Show, copy or export the trace", function(msg)
     local total = table.getn(AM.log)
     if total == 0 then
         AM.Print("The trace is empty. Turn it on with /autodebug.")
         return
     end
+    local arg = string.lower(AM.Trim(msg or ""))
+    if arg == "copy" then
+        local text = table.concat(AM.log, "\n")
+        local ok, info = AM.Compat and AM.Compat.CopyToClipboard(text, true)
+        if ok then
+            AM.Print("Copied " .. total .. " trace line(s) to clipboard (" .. tostring(info) .. ").")
+        else
+            AM.Print("Copy failed: " .. tostring(info))
+        end
+        return
+    elseif arg == "export" then
+        local text = table.concat(AM.log, "\n")
+        local ok, info = AM.Compat and AM.Compat.ExportCustomFile("AutoMessage_log.txt", text)
+        if ok then
+            AM.Print("Exported " .. total .. " trace line(s) to " .. tostring(info) .. ".")
+        else
+            AM.Print("Export failed: " .. tostring(info))
+        end
+        return
+    end
+    local n = math.floor(tonumber(msg) or 20)
+    if n < 1 then n = 20 end
     local from = total - n + 1
     if from < 1 then from = 1 end
     for i = from, total do DEFAULT_CHAT_FRAME:AddMessage("  " .. AM.log[i]) end

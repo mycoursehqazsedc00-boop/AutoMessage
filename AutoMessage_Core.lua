@@ -324,6 +324,34 @@ function AM.HasWoWTranslate()
     return WoWTranslate_PrepareOutgoing ~= nil
 end
 
+-- Returns state ("ready" | "ratelimited" | "nodll" | "missing"), detailText
+function AM.GetWoWTranslateStatus()
+    if not AM.HasWoWTranslate() then
+        return "missing", "not found"
+    end
+    if WoWTranslate_API and type(WoWTranslate_API.IsAvailable) == "function" then
+        if not WoWTranslate_API.IsAvailable() then
+            return "nodll", "DLL not available"
+        end
+    end
+    if WoWTranslate_API and type(WoWTranslate_API.GetRateLimitInfo) == "function" then
+        local limited, secs = WoWTranslate_API.GetRateLimitInfo()
+        if limited then
+            return "ratelimited", "rate-limited (" .. tostring(secs or 0) .. "s)"
+        end
+    end
+    local pair = ""
+    if WoWTranslateDB then
+        pair = " (" .. tostring(WoWTranslateDB.outgoingFromLang or "en") .. "->" .. tostring(WoWTranslateDB.outgoingToLang or "zh") .. ")"
+    end
+    local pend = ""
+    if WoWTranslate_API and type(WoWTranslate_API.GetPendingCount) == "function" then
+        local c = WoWTranslate_API.GetPendingCount()
+        if c and c > 0 then pend = ", queue " .. c end
+    end
+    return "ready", "ready" .. pair .. pend
+end
+
 function AM.SetTranslate(on, n)
     n = n or AM.current
     local s = AM.Slot(n)
@@ -374,6 +402,8 @@ function AM.SetEnabled(on, n)
 end
 
 function AM.GetPauseReason()
+    local busy = AM.Compat and AM.Compat.IsBusyTransition()
+    if busy then return busy end
     local db = AutoMessageDB
     if not db then return nil end
     if db.pauseCombat and UnitAffectingCombat and UnitAffectingCombat("player") then
@@ -383,8 +413,12 @@ function AM.GetPauseReason()
         return "in instance"
     end
     if db.pauseAFK then
-        if UnitIsAFK and UnitIsAFK("player") then return "AFK" end
-        if AM.isAFK then return "AFK" end
+        if AM.Compat then
+            if AM.Compat.IsAFK() then return "AFK" end
+            if AM.Compat.IsDND() then return "DND" end
+        elseif AM.isAFK then
+            return "AFK"
+        end
     end
     return nil
 end
@@ -483,6 +517,9 @@ function AM.TargetAvailable(spec, n)
     elseif k == "GUILD" or k == "OFFICER" then
         if GetGuildInfo("player") then return true end
         return false, "you are not in a guild"
+    elseif k == "BATTLEGROUND" then
+        if AM.Compat and AM.Compat.IsInBattleground() then return true end
+        return false, "you are not in a battleground"
     elseif k == "WHISPER" then
         if Trim(AM.Slot(n).whisperTarget or "") ~= "" then return true end
         return false, "no whisper target set (/autochar <name>)"
@@ -562,11 +599,12 @@ local function ExpandRepl(key)
     if v ~= nil then return tostring(v) end
 end
 
--- {zone} {subzone} {name} {level} {class}
+-- {zone} {subzone} {instance} {name} {level} {class}
 function AM.Expand(text)
     if not text or not string.find(text, "{", 1, true) then return text or "" end
     expandValues.zone = GetZoneText and GetZoneText() or ""
     expandValues.subzone = GetSubZoneText and GetSubZoneText() or ""
+    expandValues.instance = (AM.Compat and AM.Compat.GetInstanceName()) or expandValues.zone
     expandValues.name = UnitName("player") or ""
     expandValues.level = UnitLevel("player") or ""
     expandValues.class = (UnitClass("player")) or ""
@@ -591,9 +629,7 @@ end
 -- Skip calling WoWTranslate when the message has no translatable words outside hyperlinks
 -- (e.g. pure item links, numbers, prices, symbols).
 local function HasTranslatableText(text)
-    local stripped = string.gsub(text, "|c%x%x%x%x%x%x%x%x", "")
-    stripped = string.gsub(stripped, "|r", "")
-    stripped = string.gsub(stripped, "|H.-|h.-|h", " ")
+    local stripped = AM.Compat and AM.Compat.StripHyperlinks(text) or text
     if string.find(stripped, "[A-Za-z]") then return true end
     -- Also allow non-ASCII UTF-8 bytes (>= 128) in case user translates from another language
     if string.find(stripped, "[\128-\255]") then return true end
@@ -707,7 +743,7 @@ local function Deliver(n, final, spec, gen, isOnce)
             end
         elseif state == "failed" then
             if not isOnce then
-                AM.StopSlot(n, "could not join channel '" .. tostring(spec.name) .. "'")
+                AM.StopSlot(n, "could not join channel '" .. tostring(spec.name) .. "'", true)
             else
                 AM.Print(AM.Tag(n) .. "Could not join channel '" .. tostring(spec.name) .. "'.")
             end
@@ -744,7 +780,7 @@ local function Deliver(n, final, spec, gen, isOnce)
     st.paused = nil
     local limit = s.limit or 0
     if limit > 0 and st.sent >= limit then
-        AM.StopSlot(n, "limit of " .. limit .. " messages reached")
+        AM.StopSlot(n, "limit of " .. limit .. " messages reached", true)
         return
     end
     ScheduleNext(n)
@@ -775,6 +811,14 @@ local function TranslateAndDeliver(n, text, spec, gen, isOnce)
 
     if now < AM.trFailUntil then
         Trace("translation paused, sending original", n)
+        Deliver(n, text, spec, gen, isOnce)
+        return
+    end
+
+    -- Respect WoWTranslate Hub v3 rate-limit backoff & DLL availability without locking out for 5m
+    local wtState, wtDetail = AM.GetWoWTranslateStatus()
+    if wtState ~= "ready" then
+        Trace("translation skipped", n, wtDetail)
         Deliver(n, text, spec, gen, isOnce)
         return
     end
@@ -819,6 +863,64 @@ local function TranslateAndDeliver(n, text, spec, gen, isOnce)
             end
         end
     end)
+end
+
+-- Pre-translate slot n's first message into the persistent cache without sending to chat.
+function AM.PreviewTranslate(n)
+    n = n or AM.current
+    local s = AM.Slot(n)
+    local raw = s.messages[1]
+    if not raw or raw == "" then
+        AM.Print(AM.Tag(n) .. "Set a message first: /automsg <text>")
+        return false
+    end
+    local wtState, wtDetail = AM.GetWoWTranslateStatus()
+    if wtState ~= "ready" then
+        AM.Print(AM.Tag(n) .. "WoWTranslate is " .. wtDetail .. ".")
+        return false
+    end
+    local text = AM.Expand(raw)
+    if not HasTranslatableText(text) then
+        AM.Print(AM.Tag(n) .. "Message has no translatable words outside links/numbers.")
+        return false
+    end
+    local key = TranslateSignature() .. "\1" .. text
+    local cached = CacheGet(key)
+    if cached then
+        AM.Print(AM.Tag(n) .. "Already cached: " .. cached)
+        if AM.RefreshUI then AM.RefreshUI() end
+        return true
+    end
+    if AM.trPending[key] then
+        AM.Print(AM.Tag(n) .. "Translation already in progress...")
+        return true
+    end
+    AM.trMisses = AM.trMisses + 1
+    local pending = { waiters = {} }
+    AM.trPending[key] = pending
+    Trace("preview translate", n, string.sub(text, 1, 30))
+    WoWTranslate_PrepareOutgoing(text, function(translated, err)
+        AM.trPending[key] = nil
+        if translated then
+            CacheSet(key, translated)
+            AM.trReverseSynced[key] = true
+            AM.Print(AM.Tag(n) .. "Cached preview: " .. translated)
+        else
+            AM.Print(AM.Tag(n) .. "Preview translation failed (" .. tostring(err) .. ").")
+        end
+        for i = 1, table.getn(pending.waiters) do
+            local w = pending.waiters[i]
+            if w.isOnce or w.gen == AM.state[w.n].gen then
+                if translated then
+                    Deliver(w.n, translated, w.spec, w.gen, w.isOnce)
+                else
+                    Deliver(w.n, w.text, w.spec, w.gen, w.isOnce)
+                end
+            end
+        end
+        if AM.RefreshUI then AM.RefreshUI() end
+    end)
+    return true
 end
 
 -- Send a single message immediately from slot n without starting the loop.
@@ -893,7 +995,7 @@ function AM.Step(n)
         if state == "joining" then
             st.nextTick = now + 0.5
         elseif state == "failed" then
-            AM.StopSlot(n, "could not join channel '" .. tostring(spec.name) .. "'")
+            AM.StopSlot(n, "could not join channel '" .. tostring(spec.name) .. "'", true)
         else
             if st.warned ~= why then
                 AM.Print(AM.Tag(n) .. "Not sending: " .. tostring(why) .. ".")
@@ -1017,7 +1119,7 @@ function AM.Start()
     return started > 0
 end
 
-function AM.StopSlot(n, reason)
+function AM.StopSlot(n, reason, notify)
     n = n or AM.current
     local st = AM.state[n]
     local was = st.running
@@ -1031,6 +1133,7 @@ function AM.StopSlot(n, reason)
     Trace("stop", n, reason)
     if was then
         AM.Print(AM.Tag(n) .. "Stopped" .. (reason and (": " .. reason) or ".") .. (reason and "." or ""))
+        if notify and AM.Compat then AM.Compat.FlashTaskbar() end
     end
     if AM.RefreshUI then AM.RefreshUI() end
 end
@@ -1095,12 +1198,16 @@ local AFK_CLEAR_STR = CLEARED_AFK or "You are no longer AFK."
 local AFK_SET_STR = MARKED_AFK or "You are now AFK"
 
 frame:RegisterEvent("VARIABLES_LOADED")
+frame:RegisterEvent("PLAYER_LOGIN")
 frame:RegisterEvent("CHAT_MSG_SYSTEM")
 frame:SetScript("OnEvent", function()
     if event == "VARIABLES_LOADED" then
         AM.Init()
+        if AM.Compat then AM.Compat.Detect() end
         if AM.InitUI then AM.InitUI() end
         AM.Print("v" .. AM.VERSION .. " loaded. /autohelp for commands.")
+    elseif event == "PLAYER_LOGIN" then
+        if AM.Compat then AM.Compat.Detect() end
     elseif event == "CHAT_MSG_SYSTEM" and arg1 then
         if arg1 == AFK_CLEAR_STR then
             AM.isAFK = false

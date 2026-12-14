@@ -228,8 +228,12 @@ local function UpdatePreview()
         config.preview:SetText(Colour(0.55, 0.55, 0.55, "Translation preview: disabled for this slot."))
         return
     end
-    if not AM.HasWoWTranslate() then
+    local wtState, wtDetail = AM.GetWoWTranslateStatus()
+    if wtState == "missing" then
         config.preview:SetText(Colour(1, 0.4, 0.4, "Translation preview: WoWTranslate 2.2+ not found."))
+        return
+    elseif wtState == "nodll" then
+        config.preview:SetText(Colour(1, 0.4, 0.4, "Translation preview: WoWTranslate DLL not available."))
         return
     end
     local raw = s.messages[1]
@@ -243,16 +247,27 @@ local function UpdatePreview()
         local shown = cached
         if string.len(shown) > 110 then shown = string.sub(shown, 1, 107) .. "..." end
         config.preview:SetText(Colour(0.4, 1, 0.5, "Cached: ") .. shown)
+    elseif wtState == "ratelimited" then
+        config.preview:SetText(Colour(1, 0.6, 0.2, "Preview: WoWTranslate " .. wtDetail .. "."))
     else
-        config.preview:SetText(Colour(1, 0.85, 0.3, "Preview: not cached yet (translates once on first send)."))
+        config.preview:SetText(Colour(1, 0.85, 0.3, "Preview: not cached yet (click Test or translates on first send)."))
     end
 end
 
-local function SetupTabOrder(boxes)
+local function SetupTabOrder(boxes, whisperBox)
     local total = table.getn(boxes)
     for i = 1, total do
         local idx = i
-        boxes[i]:SetScript("OnTabPressed", function()
+        local box = boxes[i]
+        box:SetScript("OnTabPressed", function()
+            if box == whisperBox and AM.Compat and not (IsShiftKeyDown and IsShiftKeyDown()) then
+                local cur = AM.Trim(box:GetText() or "")
+                local match = AM.Compat.AutoCompleteName(cur)
+                if match and string.lower(match) ~= string.lower(cur) then
+                    box:SetText(match)
+                    return
+                end
+            end
             local step = (IsShiftKeyDown and IsShiftKeyDown()) and -1 or 1
             local nextIdx = idx + step
             if nextIdx > total then nextIdx = 1 elseif nextIdx < 1 then nextIdx = total end
@@ -417,9 +432,9 @@ local function CreateConfig()
     Label(config, "Limit (0 = none):", 260, -206)
     config.limit = Edit("AutoMessageLimitBox", config, 264, -224, 64, 8)
 
-    SetupTabOrder({ config.msg, config.chan, config.interval, config.whisper, config.limit })
+    SetupTabOrder({ config.msg, config.chan, config.interval, config.whisper, config.limit }, config.whisper)
 
-    -- translate + clear cache
+    -- translate + copy + clear cache
     local check = CreateFrame("CheckButton", "AutoMessageTranslateCheck", config, "UICheckButtonTemplate")
     check:SetPoint("TOPLEFT", config, "TOPLEFT", 16, -250)
     check:SetScript("OnClick", function()
@@ -431,15 +446,57 @@ local function CreateConfig()
     config.check = check
 
     local clearCache = CreateFrame("Button", "AutoMessageClearCacheBtn", config, "UIPanelButtonTemplate")
-    clearCache:SetWidth(104); clearCache:SetHeight(20)
+    clearCache:SetWidth(78); clearCache:SetHeight(20)
     clearCache:SetPoint("TOPRIGHT", config, "TOPRIGHT", -20, -253)
-    clearCache:SetText("Clear Cache")
+    clearCache:SetText("Cache (0)")
     clearCache:SetScript("OnClick", function()
         local removed = AM.ClearTranslationCache()
         AM.Print("Cleared " .. removed .. " cached translation(s).")
     end)
     SkinBtn(clearCache)
     config.clearCache = clearCache
+
+    local copyBtn = CreateFrame("Button", "AutoMessageCopyBtn", config, "UIPanelButtonTemplate")
+    copyBtn:SetWidth(44); copyBtn:SetHeight(20)
+    copyBtn:SetPoint("RIGHT", clearCache, "LEFT", -4, 0)
+    copyBtn:SetText("Copy")
+    copyBtn:SetScript("OnClick", function()
+        local s = AM.Slot()
+        local raw = s.messages[1] or ""
+        local expanded = AM.Expand(raw)
+        local toCopy = (s.translate and AM.GetCachedTranslation(expanded)) or expanded
+        local ok, info = AM.Compat and AM.Compat.CopyToClipboard(toCopy, true)
+        if ok then
+            AM.Print("Copied message to clipboard (" .. tostring(info) .. ").")
+        else
+            AM.Print("Copy failed: " .. tostring(info))
+        end
+    end)
+    copyBtn:SetScript("OnEnter", function()
+        GameTooltip:SetOwner(this, "ANCHOR_TOP")
+        GameTooltip:SetText("Copy cached translation (or message) to clipboard")
+        GameTooltip:Show()
+    end)
+    copyBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    SkinBtn(copyBtn)
+    config.copyBtn = copyBtn
+
+    local testTrBtn = CreateFrame("Button", "AutoMessageTestTranslateBtn", config, "UIPanelButtonTemplate")
+    testTrBtn:SetWidth(44); testTrBtn:SetHeight(20)
+    testTrBtn:SetPoint("RIGHT", copyBtn, "LEFT", -4, 0)
+    testTrBtn:SetText("Test")
+    testTrBtn:SetScript("OnClick", function()
+        AM.ApplyFromUI()
+        AM.PreviewTranslate(AM.current)
+    end)
+    testTrBtn:SetScript("OnEnter", function()
+        GameTooltip:SetOwner(this, "ANCHOR_TOP")
+        GameTooltip:SetText("Pre-translate into cache without sending to chat")
+        GameTooltip:Show()
+    end)
+    testTrBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    SkinBtn(testTrBtn)
+    config.testTrBtn = testTrBtn
 
     config.preview = config:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     config.preview:SetPoint("TOPLEFT", config, "TOPLEFT", 22, -280)
@@ -464,7 +521,7 @@ local function CreateConfig()
     end
     config.pauseCombat = PauseCheck("AutoMessagePauseCombatCheck", "Combat", "pauseCombat", 96)
     config.pauseInstance = PauseCheck("AutoMessagePauseInstanceCheck", "Instance", "pauseInstance", 186)
-    config.pauseAFK = PauseCheck("AutoMessagePauseAFKCheck", "AFK", "pauseAFK", 282)
+    config.pauseAFK = PauseCheck("AutoMessagePauseAFKCheck", "AFK/DND", "pauseAFK", 282)
 
     -- status
     config.status = config:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
